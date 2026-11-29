@@ -3,8 +3,13 @@ const { successResponse } = require('../../utils/response.util');
 
 const listEmployeeAnnouncements = async (req, res, next) => {
   try {
-    const items = await announcementService.getPublishedForEmployee(req.user._id, { category: req.query.category });
-    return res.status(200).json(successResponse('Announcements fetched', { items }));
+    const result = await announcementService.getPublishedForEmployee(req.user._id, {
+      category: req.query.category,
+      priority: req.query.priority,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.status(200).json(successResponse('Announcements fetched', result));
   } catch (err) { next(err); }
 };
 
@@ -17,22 +22,30 @@ const getAnnouncement = async (req, res, next) => {
 
 const markRead = async (req, res, next) => {
   try {
-    const receipt = await announcementService.markReadForEmployee(req.params.id, req.user._id);
+    const isAdmin = ['developer', 'admin', 'acting_admin'].includes(req.user.role);
+    const receipt = await announcementService.markReadForEmployee(req.params.id, req.user._id, isAdmin);
     return res.status(200).json(successResponse('Announcement marked as read', receipt));
   } catch (err) { next(err); }
 };
 
 const listAdminAnnouncements = async (req, res, next) => {
   try {
-    const items = await announcementService.getAllAdmin({ status: req.query.status, category: req.query.category });
-    return res.status(200).json(successResponse('Admin announcements fetched', { items }));
+    const result = await announcementService.getAllAdmin({
+      status: req.query.status,
+      category: req.query.category,
+      priority: req.query.priority,
+      visibility: req.query.visibility,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.status(200).json(successResponse('Admin announcements fetched', result));
   } catch (err) { next(err); }
 };
 
 const createAnnouncement = async (req, res, next) => {
   try {
     const item = await announcementService.createAnnouncement(req.body, req.user._id);
-    return res.status(201).json(successResponse('Announcement created', { item }));
+    return res.status(201).json(successResponse('Announcement saved', { item }));
   } catch (err) { next(err); }
 };
 
@@ -47,6 +60,13 @@ const publishAnnouncement = async (req, res, next) => {
   try {
     const item = await announcementService.publishAnnouncement(req.params.id, req.body, req.user._id);
     return res.status(200).json(successResponse('Announcement published', { item }));
+  } catch (err) { next(err); }
+};
+
+const cancelAnnouncement = async (req, res, next) => {
+  try {
+    const item = await announcementService.cancelScheduledAnnouncement(req.params.id, req.user._id);
+    return res.status(200).json(successResponse('Scheduled announcement cancelled', { item }));
   } catch (err) { next(err); }
 };
 
@@ -72,6 +92,7 @@ module.exports = {
   createAnnouncement,
   updateAnnouncement,
   publishAnnouncement,
+  cancelAnnouncement,
   archiveAnnouncement,
   resendPush,
 };

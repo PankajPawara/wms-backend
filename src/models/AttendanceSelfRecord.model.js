@@ -2,7 +2,11 @@ const mongoose = require('mongoose');
 
 const attendanceRevisionSchema = new mongoose.Schema(
   {
-    self_status: { type: String, enum: ['present', 'absent', 'late', 'half_day', 'leave'], required: true },
+    self_status: {
+      type: String,
+      enum: ['present', 'absent', 'late', 'half_day', 'leave', 'weekly_off'],
+      required: true,
+    },
     note: { type: String, trim: true, default: '' },
     edited_at: { type: Date, required: true, default: Date.now },
   },
@@ -15,7 +19,7 @@ const attendanceSelfRecordSchema = new mongoose.Schema(
     attendance_date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ }, // Warehouse local YYYY-MM-DD
     self_status: {
       type: String,
-      enum: ['present', 'absent', 'late', 'half_day', 'leave'],
+      enum: ['present', 'absent', 'late', 'half_day', 'leave', 'weekly_off'],
       required: true,
     },
     note: { type: String, trim: true, maxlength: 300, default: '' },

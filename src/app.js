@@ -9,6 +9,8 @@ const userRoutes = require('./modules/users/user.routes');
 const inventoryRoutes = require('./modules/inventory/inventory.routes');
 const scanRoutes = require('./modules/scans/scan.routes');
 const announcementRoutes = require('./modules/announcements/announcement.routes');
+const communicationRoutes = require('./modules/communications/communication.routes');
+const requestRoutes = require('./modules/requests/request.routes');
 const attendanceRoutes = require('./modules/attendance/attendance.routes');
 const syncRoutes = require('./modules/sync/sync.routes');
 const systemRoutes = require('./modules/system/system.routes');
@@ -22,6 +24,7 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 
 // --- CORS ---
 app.use(cors({ origin: '*' }));
@@ -53,6 +56,8 @@ app.use('/api/users', userRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/scans', scanRoutes);
 app.use('/api/announcements', announcementRoutes);
+app.use('/api/communications', communicationRoutes);
+app.use('/api/requests', requestRoutes);
 app.use('/api/attendance', attendanceRoutes);
 app.use('/api/sync', syncRoutes);
 app.use('/api/system', systemRoutes);

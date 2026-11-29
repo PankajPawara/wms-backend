@@ -34,6 +34,12 @@ describe('Attendance 7-Day Edit Window & Scan Analytics Rules', () => {
 
     expect(startOfDayUtc.toISOString()).toBe('2026-11-28T18:30:00.000Z');
     expect(startOfMonthUtc.toISOString()).toBe('2026-10-31T18:30:00.000Z');
+
+    // Roll over to Dec 1 00:05 IST == Nov 30 18:35 UTC
+    const dec1IstUtc = new Date('2026-11-30T18:35:00.000Z');
+    const decBounds = getWarehouseBoundaries(dec1IstUtc);
+    expect(decBounds.startOfDayUtc.toISOString()).toBe('2026-11-30T18:30:00.000Z');
+    expect(decBounds.startOfMonthUtc.toISOString()).toBe('2026-11-30T18:30:00.000Z');
   });
 
   it('syncs scan events idempotently using bulkWrite $setOnInsert without double counting', async () => {

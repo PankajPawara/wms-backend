@@ -38,6 +38,21 @@ const validateEditWindow = (attendanceDate, now = new Date()) => {
   }
 };
 
+const getSundaysInMonth = (yyyyMm) => {
+  const [yStr, mStr] = yyyyMm.split('-');
+  const y = parseInt(yStr, 10);
+  const m = parseInt(mStr, 10);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const sundays = [];
+  for (let d = 1; d <= days; d++) {
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCDay() === 0) {
+      sundays.push(`${yStr}-${mStr}-${String(d).padStart(2, '0')}`);
+    }
+  }
+  return sundays;
+};
+
 const getMonthlyAttendance = async (userId, monthStr) => {
   const targetMonth = /^\d{4}-\d{2}$/.test(String(monthStr || ''))
     ? String(monthStr)
@@ -50,12 +65,14 @@ const getMonthlyAttendance = async (userId, monthStr) => {
     .sort({ attendance_date: 1 })
     .lean();
 
+  const recordedByDate = new Map(records.map((r) => [r.attendance_date, r]));
   const summary = {
     present: 0,
     half_day: 0,
     absent: 0,
     leave: 0,
     late: 0,
+    weekly_off: 0,
   };
   for (const r of records) {
     if (summary[r.self_status] !== undefined) {
@@ -63,9 +80,23 @@ const getMonthlyAttendance = async (userId, monthStr) => {
     }
   }
 
+  // Sunday defaults to Weekly Off unless employee explicitly recorded another status
+  const defaultSundays = getSundaysInMonth(targetMonth);
+  const effectiveWeeklyOffDates = new Set(
+    records.filter((r) => r.self_status === 'weekly_off').map((r) => r.attendance_date)
+  );
+  for (const sun of defaultSundays) {
+    if (!recordedByDate.has(sun)) {
+      effectiveWeeklyOffDates.add(sun);
+      summary.weekly_off += 1;
+    }
+  }
+
   return {
     month: targetMonth,
     edit_window_days: EDIT_WINDOW_DAYS,
+    default_weekly_off_day: 0, // Sunday
+    weekly_off_dates: Array.from(effectiveWeeklyOffDates).sort(),
     summary,
     records,
     disclaimer:
@@ -76,7 +107,7 @@ const getMonthlyAttendance = async (userId, monthStr) => {
 const upsertSelfRecord = async (userId, { attendance_date, self_status, note = '' }, now = new Date()) => {
   validateEditWindow(attendance_date, now);
 
-  const allowedStatuses = ['present', 'absent', 'late', 'half_day', 'leave'];
+  const allowedStatuses = ['present', 'absent', 'late', 'half_day', 'leave', 'weekly_off'];
   if (!allowedStatuses.includes(self_status)) {
     throw new AppError('Invalid attendance status', 400, 'VALIDATION_ERROR');
   }

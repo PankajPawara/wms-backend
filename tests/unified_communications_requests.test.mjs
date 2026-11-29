@@ -1,0 +1,188 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+const mongoose = require('mongoose');
+
+process.env.NODE_ENV = 'test';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/tulsi_test';
+process.env.JWT_SECRET = 'test_jwt_secret_tulsi_spare_v2';
+
+const announcementService = require('../src/modules/announcements/announcement.service');
+const schedulerService = require('../src/modules/announcements/scheduler.service');
+const requestService = require('../src/modules/requests/request.service');
+const communicationService = require('../src/modules/communications/communication.service');
+const attendanceService = require('../src/modules/attendance/attendance.service');
+
+const Announcement = require('../src/models/Announcement.model');
+const AnnouncementReadReceipt = require('../src/models/AnnouncementReadReceipt.model');
+const EmployeeRequest = require('../src/models/EmployeeRequest.model');
+const AttendanceSelfRecord = require('../src/models/AttendanceSelfRecord.model');
+const ActivityLog = require('../src/models/ActivityLog.model');
+const fcmService = require('../src/modules/notifications/fcm.service');
+
+describe('Unified Communications, Durable Scheduling, Employee Requests & Weekly Off Attendance', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rejects past scheduled publish_at and atomically publishes due items at most once', async () => {
+    const adminId = new mongoose.Types.ObjectId();
+
+    await expect(
+      announcementService.createAnnouncement(
+        {
+          title: 'Past Notice',
+          body: 'Should fail validation',
+          category: 'notice',
+          priority: 'high',
+          schedule_for_later: true,
+          publish_at: new Date(Date.now() - 60000).toISOString(),
+        },
+        adminId
+      )
+    ).rejects.toThrow(/in the future/i);
+
+    const dueDoc = {
+      _id: new mongoose.Types.ObjectId(),
+      title: 'Scheduled Holiday Notice',
+      body: 'Warehouse off next Sunday',
+      category: 'notice',
+      priority: 'normal',
+      visibility: 'public',
+      status: 'published',
+      created_by: adminId,
+      send_push: true,
+      push_dispatched: false,
+    };
+
+    vi.spyOn(Announcement, 'findOneAndUpdate')
+      .mockResolvedValueOnce(dueDoc)
+      .mockResolvedValueOnce({ ...dueDoc, push_dispatched: true })
+      .mockResolvedValue(null); // stops loop & makes second dispatch idempotent no-op!
+
+    vi.spyOn(ActivityLog, 'create').mockResolvedValue({});
+    const pushSpy = vi.spyOn(fcmService, 'sendTopicNotification').mockResolvedValue({ success: true });
+
+    const published = await schedulerService.processDueScheduledCommunications(new Date());
+    expect(published).toEqual([dueDoc._id.toString()]);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+
+    // Calling dispatch again must be a strict no-op
+    const secondDispatch = await schedulerService.dispatchPushIdempotently(dueDoc._id);
+    expect(secondDispatch).toBe(false);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces employee-to-admin request privacy, blocks secret leakage, and marks admin response unread for sender', async () => {
+    const empA = { _id: new mongoose.Types.ObjectId(), name: 'Asha', employee_id: 'TS1010', role: 'picker' };
+    const empB = { _id: new mongoose.Types.ObjectId(), name: 'Vikram', employee_id: 'TS1011', role: 'checker' };
+    const admin = { _id: new mongoose.Types.ObjectId(), name: 'Chief', employee_id: 'TS0001', role: 'admin' };
+
+    await expect(
+      requestService.createRequest(
+        { subject: 'Hi', message: 'DM another picker', recipient_id: empB._id.toString() },
+        empA
+      )
+    ).rejects.toThrow(/administrators/i);
+
+    await expect(
+      requestService.createRequest(
+        { subject: 'Help', message: 'Please use pass@9999 for login', request_type: 'general' },
+        empA
+      )
+    ).rejects.toThrow(/secrets/i);
+
+    const reqId = new mongoose.Types.ObjectId();
+    const storedReq = {
+      _id: reqId,
+      request_code: 'REQ-20261129-ABC123',
+      sender_id: empA._id,
+      request_type: 'attendance_query',
+      subject: 'Sunday shift query',
+      message: 'Worked on Nov 29 afternoon.',
+      status: 'new',
+      responses: [],
+      read_by_sender: true,
+      read_by_admins: [],
+      save: vi.fn().mockResolvedValue(true),
+    };
+
+    vi.spyOn(EmployeeRequest, 'findById').mockImplementation(() => ({
+      populate: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          ...storedReq,
+          sender_id: { _id: empA._id, name: empA.name, employee_id: empA.employee_id, role: empA.role },
+        }),
+      }),
+    }));
+
+    // Employee B cannot view Employee A's private request
+    await expect(requestService.getRequestById(reqId.toString(), empB)).rejects.toThrow(/own requests/i);
+
+    // Admin responds -> marks read_by_sender false & status responded
+    vi.spyOn(EmployeeRequest, 'findById')
+      .mockResolvedValueOnce(storedReq)
+      .mockImplementationOnce(() => ({
+        populate: vi.fn().mockReturnValue({
+          lean: vi.fn().mockResolvedValue(storedReq),
+        }),
+      }));
+    vi.spyOn(ActivityLog, 'create').mockResolvedValue({});
+
+    await requestService.respondToRequest(
+      reqId.toString(),
+      { message: 'Verified attendance log and updated payroll note.', status: 'responded' },
+      admin
+    );
+
+    expect(storedReq.status).toBe('responded');
+    expect(storedReq.read_by_sender).toBe(false);
+    expect(storedReq.responses).toHaveLength(1);
+  });
+
+  it('tracks Sunday weekly_off defaults and manual weekly_off saves without exposing biometrics', async () => {
+    const empId = new mongoose.Types.ObjectId();
+
+    vi.spyOn(AttendanceSelfRecord, 'find').mockImplementation(() => ({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([
+          { attendance_date: '2026-11-02', self_status: 'present', note: '' },
+          // Employee worked on Sunday Nov 8 and manually logged present; remaining Sundays stay weekly_off
+          { attendance_date: '2026-11-08', self_status: 'present', note: 'Extra shift' },
+          // Employee took manual weekly_off on Wednesday Nov 11
+          { attendance_date: '2026-11-11', self_status: 'weekly_off', note: 'Swap off' },
+        ]),
+      }),
+    }));
+
+    const res = await attendanceService.getMonthlyAttendance(empId, '2026-11');
+    // Nov 2026 has 5 Sundays: 1, 8, 15, 22, 29. Nov 8 overridden -> 4 Sundays + Nov 11 explicit = 5
+    expect(res.default_weekly_off_day).toBe(0);
+    expect(res.summary.present).toBe(2);
+    expect(res.summary.weekly_off).toBe(5);
+    expect(res.weekly_off_dates).toContain('2026-11-01');
+    expect(res.weekly_off_dates).toContain('2026-11-11');
+    expect(res.weekly_off_dates).not.toContain('2026-11-08');
+    expect(res.biometric).toBeUndefined();
+  });
+
+  it('marks communication read idempotently via upsert without duplicates', async () => {
+    const commId = new mongoose.Types.ObjectId();
+    const userId = new mongoose.Types.ObjectId();
+    vi.spyOn(Announcement, 'findById').mockImplementation(() => ({
+      lean: vi.fn().mockResolvedValue({ _id: commId, status: 'published', visibility: 'public' }),
+    }));
+    const upsertSpy = vi.spyOn(AnnouncementReadReceipt, 'findOneAndUpdate').mockResolvedValue({
+      read_at: new Date('2026-11-29T12:00:00.000Z'),
+    });
+
+    const out = await communicationService.markRead('communication', commId.toString(), {
+      _id: userId,
+      role: 'picker',
+    });
+    expect(out.is_read).toBe(true);
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+    expect(upsertSpy.mock.calls[0][2]).toEqual({ upsert: true, new: true });
+  });
+});

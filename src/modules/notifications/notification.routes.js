@@ -7,15 +7,25 @@ const adminMiddleware = require('../../middleware/admin.middleware');
 
 const resetRequestLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 15,
   standardHeaders: true,
   legacyHeaders: false,
   skip: () => process.env.NODE_ENV === 'test' && process.env.ENABLE_RATE_LIMIT_IN_TEST !== 'true',
   message: { success: false, message: 'Too many password reset requests. Please try again later.', error_code: 'RATE_LIMITED' },
 });
 
-// Public route to submit password reset request
+const resetStatusLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 180,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test' && process.env.ENABLE_RATE_LIMIT_IN_TEST !== 'true',
+  message: { success: false, message: 'Too many status checks. Please slow down.', error_code: 'RATE_LIMITED' },
+});
+
+// Public forgot-password request & device decision-status lookup
 router.post('/reset-request', resetRequestLimiter, notificationController.requestReset);
+router.get('/reset-request/:id/status', resetStatusLimiter, notificationController.getResetStatus);
 
 // Protected routes (require login)
 router.use(authMiddleware);

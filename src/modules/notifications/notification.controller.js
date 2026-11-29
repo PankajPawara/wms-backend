@@ -13,9 +13,19 @@ const getNotifications = async (req, res, next) => {
 
 const requestReset = async (req, res, next) => {
   try {
-    const { employee_id } = req.body;
-    const request = await notificationService.createResetRequest(employee_id);
+    const { employee_id, fcm_token } = req.body;
+    const request = await notificationService.createResetRequest(employee_id, fcm_token);
     res.status(200).json(successResponse('Password reset request submitted successfully', { request }));
+  } catch (err) {
+    next(err);
+  }
+};
+
+const getResetStatus = async (req, res, next) => {
+  try {
+    const secret = req.headers['x-reset-request-secret'] || req.query.secret;
+    const status = await notificationService.getResetRequestStatus(req.params.id, secret);
+    res.status(200).json(successResponse('Password reset status fetched', status));
   } catch (err) {
     next(err);
   }
@@ -92,10 +102,10 @@ const markAsRead = async (req, res, next) => {
 module.exports = {
   getNotifications,
   requestReset,
+  getResetStatus,
   actionReset,
   readAllNotifications,
   markAsRead,
   deleteNotification,
   testPush,
 };
-
