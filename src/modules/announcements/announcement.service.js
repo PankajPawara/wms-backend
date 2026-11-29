@@ -3,7 +3,7 @@ const AnnouncementReadReceipt = require('../../models/AnnouncementReadReceipt.mo
 const ActivityLog = require('../../models/ActivityLog.model');
 const User = require('../../models/User.model');
 const AppError = require('../../utils/error.util');
-const { dispatchPushIdempotently } = require('./scheduler.service');
+const { dispatchPushIdempotently, ensureDueScheduledProcessed } = require('./scheduler.service');
 
 const ADMIN_ROLES = ['developer', 'admin', 'acting_admin'];
 const VALID_CATEGORIES = ['announcement', 'notice', 'update', 'event', 'request', 'location'];
@@ -75,6 +75,7 @@ const validateDates = ({ scheduleForLater, publishAtRaw, expiresAtRaw, eventStar
 };
 
 const getPublishedForEmployee = async (userId, { category = '', priority = '', page = 1, limit = 50 } = {}) => {
+  await ensureDueScheduledProcessed();
   const now = new Date();
   const filter = {
     status: 'published',
@@ -167,6 +168,7 @@ const getByIdForUser = async (announcementId, user) => {
 };
 
 const getAllAdmin = async ({ status = '', category = '', priority = '', visibility = '', page = 1, limit = 50 } = {}) => {
+  await ensureDueScheduledProcessed();
   const filter = {};
   if (status && ['draft', 'scheduled', 'published', 'cancelled', 'archived'].includes(status)) filter.status = status;
   if (category && VALID_CATEGORIES.includes(category)) {
@@ -293,12 +295,25 @@ const updateAnnouncement = async (id, payload, adminId) => {
     allowed.recipient_id = recipient._id;
   }
 
-  const nextScheduleFlag = payload.schedule_for_later === true || (payload.publish_mode === 'schedule');
+  const requestedMode = payload.publish_mode;
+  const nextScheduleFlag = payload.schedule_for_later === true || requestedMode === 'schedule';
+  const switchToPublishNow = requestedMode === 'now' && existing.status !== 'published';
+  const switchToDraft = requestedMode === 'draft' && existing.status === 'scheduled';
   const nextCategory = allowed.category || existing.category;
-  if (payload.publish_at !== undefined || payload.expires_at !== undefined || payload.event_start_at !== undefined || payload.event_end_at !== undefined || nextScheduleFlag) {
+
+  if (switchToPublishNow) {
+    const now = new Date();
+    allowed.status = 'published';
+    allowed.published_at = now;
+    allowed.publish_at = now;
+  } else if (switchToDraft) {
+    allowed.status = 'draft';
+    allowed.publish_at = null;
+  } else if (payload.publish_at !== undefined || payload.expires_at !== undefined || payload.event_start_at !== undefined || payload.event_end_at !== undefined || nextScheduleFlag) {
+    const treatAsScheduled = nextScheduleFlag || (existing.status === 'scheduled' && requestedMode !== 'now' && requestedMode !== 'draft');
     const { publishAt, expiresAt, eventStartAt, eventEndAt } = validateDates({
-      scheduleForLater: nextScheduleFlag || existing.status === 'scheduled',
-      publishAtRaw: payload.publish_at ?? (existing.status === 'scheduled' ? existing.publish_at : null),
+      scheduleForLater: treatAsScheduled,
+      publishAtRaw: payload.publish_at ?? (treatAsScheduled ? existing.publish_at : null),
       expiresAtRaw: payload.expires_at !== undefined ? payload.expires_at : existing.expires_at,
       eventStartRaw: payload.event_start_at !== undefined ? payload.event_start_at : existing.event_start_at,
       eventEndRaw: payload.event_end_at !== undefined ? payload.event_end_at : existing.event_end_at,
@@ -321,9 +336,13 @@ const updateAnnouncement = async (id, payload, adminId) => {
 
   await ActivityLog.create({
     user_id: adminId,
-    event_type: 'ANNOUNCEMENT_CREATED',
-    description: `Updated communication: ${updated.title}`,
+    event_type: switchToPublishNow ? 'ANNOUNCEMENT_PUBLISHED' : 'ANNOUNCEMENT_CREATED',
+    description: `${switchToPublishNow ? 'Published' : 'Updated'} communication: ${updated.title}`,
   }).catch(() => {});
+
+  if (switchToPublishNow && (allowed.send_push ?? existing.send_push)) {
+    await dispatchPushIdempotently(updated._id);
+  }
 
   return updated;
 };

@@ -1,5 +1,6 @@
 const ScanEvent = require('../../models/ScanEvent.model');
 const ActivityLog = require('../../models/ActivityLog.model');
+const User = require('../../models/User.model');
 const AppError = require('../../utils/error.util');
 const { escapeRegex } = require('../../middleware/sanitize.middleware');
 
@@ -191,6 +192,12 @@ const getAdminReport = async ({ startDate, endDate, employeeCode, partNo, page =
     ScanEvent.countDocuments(filterMatch),
   ]);
 
+  const employeeCodes = byEmployee.map((e) => e._id).filter(Boolean);
+  const users = employeeCodes.length
+    ? await User.find({ employee_id: { $in: employeeCodes } }).select('employee_id name').lean()
+    : [];
+  const nameByCode = new Map(users.map((u) => [u.employee_id, u.name]));
+
   return {
     kpis: {
       total_scans: totalScans,
@@ -200,7 +207,12 @@ const getAdminReport = async ({ startDate, endDate, employeeCode, partNo, page =
       not_found_month: notFoundCount,
     },
     daily_trend: dailyTrendRaw.map((d) => ({ date: d._id, scans: d.count })),
-    scans_by_employee: byEmployee.map((e) => ({ employee_id: e._id, scans: e.scans, last_scanned_at: e.last_scanned_at })),
+    scans_by_employee: byEmployee.map((e) => ({
+      employee_id: e._id,
+      employee_name: nameByCode.get(e._id) || e._id,
+      scans: e.scans,
+      last_scanned_at: e.last_scanned_at,
+    })),
     scans_by_part: byPart.map((p) => ({ part_no: p._id, scans: p.scans, last_scanned_at: p.last_scanned_at })),
     events,
     pagination: { total: filteredTotal, page: safePage, limit: safeLimit },

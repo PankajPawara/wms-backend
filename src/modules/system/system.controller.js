@@ -9,6 +9,7 @@ const User = require('../../models/User.model');
 const ActivityLog = require('../../models/ActivityLog.model');
 const SystemConfig = require('../../models/SystemConfig.model');
 const { successResponse } = require('../../utils/response.util');
+const { ensureDueScheduledProcessed } = require('../announcements/scheduler.service');
 
 const WORK_HOURS = {
   timezone: 'Asia/Kolkata',
@@ -20,6 +21,9 @@ const WORK_HOURS = {
 const healthCheck = async (req, res) => {
   const dbState = mongoose.connection.readyState;
   const dbStatus = dbState === 1 ? 'connected' : 'disconnected';
+  if (dbState === 1) {
+    ensureDueScheduledProcessed().catch(() => {});
+  }
   res.status(dbState === 1 ? 200 : 503).json({
     success: dbState === 1,
     message: 'TULSI SPARE Backend',

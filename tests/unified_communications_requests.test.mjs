@@ -298,4 +298,64 @@ describe('Unified Communications, Durable Scheduling, Employee Requests & Weekly
     expect(notifRes.deleted).toBe(true);
     expect(notifDelSpy).toHaveBeenCalledWith(notifId.toString());
   });
+
+  it('rolls back push_dispatched flag when FCM send fails and transitions scheduled -> published when edited to publish now', async () => {
+    const annId = new mongoose.Types.ObjectId();
+    const adminId = new mongoose.Types.ObjectId();
+
+    vi.spyOn(Announcement, 'findOneAndUpdate').mockResolvedValueOnce({
+      _id: annId,
+      title: 'Scheduled Alert',
+      body: 'Body text',
+      category: 'notice',
+      priority: 'high',
+      visibility: 'public',
+      status: 'published',
+      send_push: true,
+      push_dispatched: true,
+    });
+    const rollbackSpy = vi.spyOn(Announcement, 'updateOne').mockResolvedValue({ modifiedCount: 1 });
+    vi.spyOn(fcmService, 'sendTopicNotification').mockResolvedValueOnce({
+      success: false,
+      error: 'Firebase Admin SDK not ready',
+    });
+
+    const sent = await schedulerService.dispatchPushIdempotently(annId);
+    expect(sent).toBe(false);
+    expect(rollbackSpy).toHaveBeenCalledWith(
+      { _id: annId },
+      { $set: { push_dispatched: false, push_sent_at: null } }
+    );
+
+    vi.spyOn(Announcement, 'findById').mockResolvedValueOnce({
+      _id: annId,
+      status: 'scheduled',
+      category: 'notice',
+      send_push: true,
+      title: 'Old Title',
+    });
+    const updateQuery = {
+      populate: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({
+        _id: annId,
+        status: 'published',
+        title: 'Published Now',
+        send_push: true,
+      }),
+    };
+    const updateSpy = vi.spyOn(Announcement, 'findByIdAndUpdate').mockReturnValueOnce(updateQuery);
+    vi.spyOn(ActivityLog, 'create').mockResolvedValue({});
+    vi.spyOn(Announcement, 'findOneAndUpdate').mockResolvedValueOnce(null);
+
+    const updated = await announcementService.updateAnnouncement(
+      annId.toString(),
+      { title: 'Published Now', publish_mode: 'now' },
+      adminId
+    );
+    expect(updated.status).toBe('published');
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    const setArg = updateSpy.mock.calls[0][1].$set;
+    expect(setArg.status).toBe('published');
+    expect(setArg.published_at).toBeInstanceOf(Date);
+  });
 });

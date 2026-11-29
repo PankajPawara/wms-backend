@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Announcement = require('../../models/Announcement.model');
 const ActivityLog = require('../../models/ActivityLog.model');
 const fcmService = require('../notifications/fcm.service');
@@ -5,6 +6,7 @@ const logger = require('../../utils/logger.util');
 
 let _timer = null;
 let _running = false;
+let _lastCheckAt = 0;
 
 /**
  * Idempotently dispatches push notification at most once per published item.
@@ -26,8 +28,9 @@ const dispatchPushIdempotently = async (announcementId) => {
 
   // Only public items broadcast to the global topic; personal items remain recipient-scoped in inbox
   if (claimed.visibility === 'public') {
-    await fcmService
-      .sendTopicNotification('inventory_updates', {
+    let fcmResult;
+    try {
+      fcmResult = await fcmService.sendTopicNotification('inventory_updates', {
         notification: {
           title: claimed.title,
           body: claimed.body.slice(0, 180),
@@ -41,16 +44,26 @@ const dispatchPushIdempotently = async (announcementId) => {
         },
         data: {
           type: 'ANNOUNCEMENT',
+          route: '/notices',
           announcement_id: claimed._id.toString(),
           category: claimed.category,
           priority: claimed.priority,
           title: claimed.title,
           body: claimed.body.slice(0, 180),
         },
-      })
-      .catch((err) => {
-        logger.warn(`[Scheduler] Push dispatch warning for ${claimed._id}: ${err.message}`);
       });
+    } catch (err) {
+      fcmResult = { success: false, error: err.message };
+    }
+
+    if (fcmResult && fcmResult.success === false) {
+      logger.warn(`[Scheduler] Push dispatch failed for ${claimed._id}: ${fcmResult.error || 'unknown error'}`);
+      await Announcement.updateOne(
+        { _id: claimed._id },
+        { $set: { push_dispatched: false, push_sent_at: null } }
+      ).catch(() => {});
+      return false;
+    }
   }
 
   return true;
@@ -99,13 +112,43 @@ const processDueScheduledCommunications = async (now = new Date()) => {
   return publishedIds;
 };
 
+/**
+ * Lightweight throttled catch-up sweep invoked on health/feed reads so
+ * scheduled items missed while a free-tier instance slept publish immediately
+ * on the first incoming request.
+ */
+const ensureDueScheduledProcessed = async (minIntervalMs = 5000) => {
+  if (mongoose.connection.readyState !== 1) return [];
+  const nowMs = Date.now();
+  if (_running || nowMs - _lastCheckAt < minIntervalMs) return [];
+
+  _running = true;
+  _lastCheckAt = nowMs;
+  try {
+    const published = await processDueScheduledCommunications(new Date());
+    if (published.length > 0) {
+      logger.info(`[Scheduler] Catch-up published ${published.length} scheduled announcement(s): ${published.join(', ')}`);
+    }
+    return published;
+  } catch (err) {
+    logger.warn(`[Scheduler] Catch-up error: ${err.message}`);
+    return [];
+  } finally {
+    _running = false;
+  }
+};
+
 const startScheduler = (intervalMs = 15000) => {
   if (_timer) return;
   const runTick = async () => {
-    if (_running) return;
+    if (_running || mongoose.connection.readyState !== 1) return;
     _running = true;
+    _lastCheckAt = Date.now();
     try {
-      await processDueScheduledCommunications(new Date());
+      const published = await processDueScheduledCommunications(new Date());
+      if (published.length > 0) {
+        logger.info(`[Scheduler] Published ${published.length} scheduled announcement(s): ${published.join(', ')}`);
+      }
     } catch (err) {
       logger.warn(`[Scheduler] Tick error: ${err.message}`);
     } finally {
@@ -115,9 +158,8 @@ const startScheduler = (intervalMs = 15000) => {
 
   runTick();
   _timer = setInterval(runTick, intervalMs);
-  if (typeof _timer.unref === 'function') {
-    _timer.unref();
-  }
+  // Keep interval referenced so scheduled jobs fire reliably while awake.
+  logger.info(`[Scheduler] Started — polling every ${intervalMs / 1000}s`);
 };
 
 const stopScheduler = () => {
@@ -130,6 +172,7 @@ const stopScheduler = () => {
 module.exports = {
   dispatchPushIdempotently,
   processDueScheduledCommunications,
+  ensureDueScheduledProcessed,
   startScheduler,
   stopScheduler,
 };

@@ -3,6 +3,7 @@ const AnnouncementReadReceipt = require('../../models/AnnouncementReadReceipt.mo
 const EmployeeRequest = require('../../models/EmployeeRequest.model');
 const AppError = require('../../utils/error.util');
 const announcementService = require('../announcements/announcement.service');
+const { ensureDueScheduledProcessed } = require('../announcements/scheduler.service');
 const requestService = require('../requests/request.service');
 const notificationService = require('../notifications/notification.service');
 
@@ -105,6 +106,7 @@ const getUnifiedFeed = async (
   user,
   { category = 'all', priority = '', unreadOnly = false, q = '', sort = 'newest', page = 1, limit = 40 } = {}
 ) => {
+  await ensureDueScheduledProcessed();
   const isAdmin = ADMIN_ROLES.includes(user.role);
   const now = new Date();
   const userId = user._id;
