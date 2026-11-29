@@ -210,6 +210,7 @@ const respondToRequest = async (requestId, { message = '', status = '', approve_
 
   reqDoc.status = nextStatus;
   reqDoc.read_by_sender = false;
+  reqDoc.dismissed_by = [];
   if (!reqDoc.read_by_admins.some((id) => id.toString() === adminUser._id.toString())) {
     reqDoc.read_by_admins.push(adminUser._id);
   }

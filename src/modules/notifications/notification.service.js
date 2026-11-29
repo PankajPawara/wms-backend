@@ -312,12 +312,17 @@ const markAsRead = async (id, userId) => {
   }
 };
 
-const deleteNotification = async (id, userId) => {
+const deleteNotification = async (id, userId, role = '') => {
   const notif = await Notification.findById(id);
-  if (!notif) throw new AppError('Notification not found', 404);
+  if (!notif) throw new AppError('Notification not found', 404, 'NOT_FOUND');
   if (notif.user_id === null) {
-    await Notification.findByIdAndUpdate(id, { $push: { deleted_by: userId } });
+    await Notification.findByIdAndUpdate(id, { $addToSet: { deleted_by: userId } });
   } else {
+    const isOwner = notif.user_id.toString() === userId.toString();
+    const isAdmin = ADMIN_ROLES.includes(role);
+    if (!isOwner && !isAdmin) {
+      throw new AppError('Not allowed to delete this notification', 403, 'FORBIDDEN');
+    }
     await Notification.findByIdAndDelete(id);
   }
 };

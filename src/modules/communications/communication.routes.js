@@ -23,5 +23,6 @@ router.get('/', communicationController.getUnifiedFeed);
 router.post('/read-all', communicationController.markAllRead);
 router.post('/read-batch', validate(batchReadSchema), communicationController.markBatchRead);
 router.post('/:source/:id/read', communicationController.markRead);
+router.delete('/:source/:id', communicationController.dismissItem);
 
 module.exports = router;

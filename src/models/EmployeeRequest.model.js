@@ -49,6 +49,7 @@ const employeeRequestSchema = new mongoose.Schema(
     responses: [requestResponseSchema],
     read_by_sender: { type: Boolean, default: true },
     read_by_admins: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    dismissed_by: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     linked_notification_id: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Notification',

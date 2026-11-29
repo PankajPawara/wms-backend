@@ -116,7 +116,9 @@ const getUnifiedFeed = async (
       { $or: [{ visibility: 'public' }, { visibility: { $exists: false } }, { visibility: 'personal', recipient_id: userId }] },
     ],
   };
-  const reqFilter = isAdmin ? {} : { sender_id: userId };
+  const reqFilter = isAdmin
+    ? { dismissed_by: { $ne: userId } }
+    : { sender_id: userId, dismissed_by: { $ne: userId } };
 
   const [comms, receipts, requests, legacyNotifications] = await Promise.all([
     Announcement.find(commFilter)
@@ -125,7 +127,9 @@ const getUnifiedFeed = async (
       .sort({ is_pinned: -1, published_at: -1 })
       .limit(200)
       .lean(),
-    AnnouncementReadReceipt.find({ employee_id: userId }).select('announcement_id read_at').lean(),
+    AnnouncementReadReceipt.find({ employee_id: userId })
+      .select('announcement_id read_at dismissed_at')
+      .lean(),
     EmployeeRequest.find(reqFilter)
       .populate('sender_id', 'name employee_id role')
       .sort({ updatedAt: -1 })
@@ -134,8 +138,13 @@ const getUnifiedFeed = async (
     notificationService.getNotificationsForUser(user),
   ]);
 
+  const dismissedCommSet = new Set(
+    receipts.filter((r) => Boolean(r.dismissed_at)).map((r) => r.announcement_id.toString())
+  );
   const receiptMap = new Map(receipts.map((r) => [r.announcement_id.toString(), r.read_at]));
-  const commItems = comms.map((c) => _mapCommunicationItem(c, receiptMap));
+  const commItems = comms
+    .filter((c) => !dismissedCommSet.has(c._id.toString()))
+    .map((c) => _mapCommunicationItem(c, receiptMap));
   const reqItems = requests.map((r) => _mapRequestItem(r, user, isAdmin));
 
   // Avoid duplicate items if legacy ANNOUNCEMENT matches an Announcement title already in commItems
@@ -269,9 +278,47 @@ const markAllRead = async (user) => {
   return { success: true };
 };
 
+const dismissItem = async (source, id, user) => {
+  const isAdmin = ADMIN_ROLES.includes(user.role);
+  if (source === 'notification') {
+    await notificationService.deleteNotification(id, user._id, user.role);
+    return { deleted: true, source, id };
+  }
+  if (source === 'communication') {
+    const comm = await Announcement.findById(id).lean();
+    if (!comm) throw new AppError('Communication not found', 404, 'NOT_FOUND');
+    const isRecipient = comm.recipient_id && String(comm.recipient_id) === String(user._id);
+    if (comm.visibility === 'personal' && !isRecipient && !isAdmin) {
+      throw new AppError('Access denied', 403, 'FORBIDDEN');
+    }
+    const now = new Date();
+    await AnnouncementReadReceipt.findOneAndUpdate(
+      { announcement_id: id, employee_id: user._id },
+      { $set: { dismissed_at: now }, $setOnInsert: { read_at: now } },
+      { upsert: true, new: true }
+    );
+    return { deleted: true, source, id };
+  }
+  if (source === 'request') {
+    const reqDoc = await EmployeeRequest.findById(id).lean();
+    if (!reqDoc) throw new AppError('Request not found', 404, 'NOT_FOUND');
+    const isOwner = String(reqDoc.sender_id) === String(user._id);
+    if (!isOwner && !isAdmin) {
+      throw new AppError('Access denied', 403, 'FORBIDDEN');
+    }
+    const update = { $addToSet: { dismissed_by: user._id } };
+    if (isOwner) update.$set = { read_by_sender: true };
+    if (isAdmin) update.$addToSet.read_by_admins = user._id;
+    await EmployeeRequest.updateOne({ _id: id }, update);
+    return { deleted: true, source, id };
+  }
+  throw new AppError('Invalid communication source', 400, 'VALIDATION_ERROR');
+};
+
 module.exports = {
   getUnifiedFeed,
   markRead,
   markBatchRead,
   markAllRead,
+  dismissItem,
 };

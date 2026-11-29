@@ -265,4 +265,37 @@ describe('Unified Communications, Durable Scheduling, Employee Requests & Weekly
     expect(reqList.pending_count).toBe(1);
     expect(reqList.unread_count).toBe(1);
   });
+
+  it('dismisses/deletes unified items across communication, request, and notification sources cleanly', async () => {
+    const commId = new mongoose.Types.ObjectId();
+    const reqId = new mongoose.Types.ObjectId();
+    const notifId = new mongoose.Types.ObjectId();
+    const empId = new mongoose.Types.ObjectId();
+    const user = { _id: empId, role: 'picker' };
+
+    vi.spyOn(Announcement, 'findById').mockImplementation(() => ({
+      lean: vi.fn().mockResolvedValue({ _id: commId, visibility: 'public' }),
+    }));
+    const commDismissSpy = vi.spyOn(AnnouncementReadReceipt, 'findOneAndUpdate').mockResolvedValue({});
+    const commRes = await communicationService.dismissItem('communication', commId.toString(), user);
+    expect(commRes.deleted).toBe(true);
+    expect(commDismissSpy).toHaveBeenCalledTimes(1);
+
+    vi.spyOn(EmployeeRequest, 'findById').mockImplementation(() => ({
+      lean: vi.fn().mockResolvedValue({ _id: reqId, sender_id: empId }),
+    }));
+    const reqUpdateSpy = vi.spyOn(EmployeeRequest, 'updateOne').mockResolvedValue({ modifiedCount: 1 });
+    const reqRes = await communicationService.dismissItem('request', reqId.toString(), user);
+    expect(reqRes.deleted).toBe(true);
+    expect(reqUpdateSpy).toHaveBeenCalledWith(
+      { _id: reqId.toString() },
+      { $addToSet: { dismissed_by: empId }, $set: { read_by_sender: true } }
+    );
+
+    vi.spyOn(Notification, 'findById').mockResolvedValue({ _id: notifId, user_id: empId });
+    const notifDelSpy = vi.spyOn(Notification, 'findByIdAndDelete').mockResolvedValue({});
+    const notifRes = await communicationService.dismissItem('notification', notifId.toString(), user);
+    expect(notifRes.deleted).toBe(true);
+    expect(notifDelSpy).toHaveBeenCalledWith(notifId.toString());
+  });
 });

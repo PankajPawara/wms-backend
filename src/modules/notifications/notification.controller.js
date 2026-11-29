@@ -52,7 +52,7 @@ const readAllNotifications = async (req, res, next) => {
 
 const deleteNotification = async (req, res, next) => {
   try {
-    await notificationService.deleteNotification(req.params.id, req.user._id);
+    await notificationService.deleteNotification(req.params.id, req.user._id, req.user.role);
     res.status(200).json(successResponse('Notification deleted'));
   } catch (err) {
     next(err);
