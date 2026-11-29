@@ -7,7 +7,16 @@ const notificationSchema = new mongoose.Schema(
     message: { type: String, required: true },
     type: {
       type: String,
-      enum: ['PASSWORD_RESET_REQUEST', 'PASSWORD_RESET_APPROVED', 'PASSWORD_RESET_REJECTED', 'APP_UPDATE', 'GENERAL'],
+      enum: [
+        'PASSWORD_RESET_REQUEST',
+        'PASSWORD_RESET_APPROVED',
+        'PASSWORD_RESET_REJECTED',
+        'APP_UPDATE',
+        'INVENTORY_UPDATE',
+        'LOCATION_UPDATE',
+        'ANNOUNCEMENT',
+        'GENERAL',
+      ],
       required: true,
     },
     metadata: { type: mongoose.Schema.Types.Mixed, default: {} },

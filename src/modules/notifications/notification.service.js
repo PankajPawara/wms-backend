@@ -3,40 +3,27 @@ const User = require('../../models/User.model');
 const ActivityLog = require('../../models/ActivityLog.model');
 const AppError = require('../../utils/error.util');
 
+const ADMIN_ROLES = ['developer', 'admin', 'acting_admin'];
+
 const getNotificationsForUser = async (user) => {
-  // Ensure a gentle app update notification is present in the database
-  let appUpdate = await Notification.findOne({ type: 'APP_UPDATE' });
-  if (!appUpdate) {
-    appUpdate = await Notification.create({
-      title: 'App Update Available',
-      message: 'A new version of Warehouse Scanner (v3) is now available. Please sync your local database to apply changes.',
-      type: 'APP_UPDATE',
-      is_read: false,
-    });
-  }
+  const isAdmin = ADMIN_ROLES.includes(user.role);
 
-  let notifications = [];
+  const filter = isAdmin
+    ? {
+        $or: [{ user_id: user._id }, { user_id: null }],
+        deleted_by: { $ne: user._id },
+      }
+    : {
+        $or: [{ user_id: user._id }, { user_id: null, type: { $ne: 'PASSWORD_RESET_REQUEST' } }],
+        deleted_by: { $ne: user._id },
+      };
 
-  if (user.role === 'admin') {
-    // Admins see all admin notifications (user_id = null) + their own + PASSWORD_RESET_REQUESTS
-    notifications = await Notification.find({
-      $or: [
-        { user_id: user._id },
-        { user_id: null },
-      ], deleted_by: { $ne: user._id } }).sort({ createdAt: -1 }).lean();
-  } else {
-    // Normal users see notifications targeted to them specifically (user_id = user._id) or global ones like APP_UPDATE (user_id = null)
-    notifications = await Notification.find({
-      $or: [
-        { user_id: user._id },
-        { user_id: null },
-      ], deleted_by: { $ne: user._id } }).sort({ createdAt: -1 }).lean();
-  }
+  const notifications = await Notification.find(filter).sort({ createdAt: -1 }).lean();
 
   // Compute read status per user for global notifications
-  return notifications.map(n => {
+  return notifications.map((n) => {
     if (n.user_id === null) {
-      n.is_read = n.read_by && n.read_by.some(id => id.toString() === user._id.toString());
+      n.is_read = Boolean(n.read_by && n.read_by.some((id) => id.toString() === user._id.toString()));
     }
     return n;
   });
@@ -94,8 +81,8 @@ const handleResetAction = async (notificationId, action, adminId) => {
   }
 
   if (action === 'approve') {
-    // Set password to default 12345678 and force change on next login
-    user.password_hash = '12345678';
+    // Set password to default Pass@1234 and force change on next login
+    user.password_hash = 'Pass@1234';
     user.is_first_login = true;
     await user.save();
 
@@ -107,7 +94,7 @@ const handleResetAction = async (notificationId, action, adminId) => {
     await Notification.create({
       user_id: user._id,
       title: 'Password Reset Approved',
-      message: 'Your password reset request has been APPROVED. Your temporary password is: 12345678',
+      message: 'Your password reset request has been APPROVED. Please sign in with your temporary password and set a new password.',
       type: 'PASSWORD_RESET_APPROVED',
     });
 

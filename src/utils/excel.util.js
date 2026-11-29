@@ -1,42 +1,70 @@
+const path = require('path');
 const XLSX = require('xlsx');
 const AppError = require('./error.util');
 
-// Normalize column header by lowercasing and removing spaces/punctuation
 const normalizeHeader = (header) =>
   String(header).trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
 
 /**
- * Parse an inventory Excel file.
- * Required columns: part_no, barcode, location
- * Optional: description
- * Returns array of validated row objects.
+ * Normalizes missing or 'LOCATION NOT DEFINED' values to 'NN' (No Location).
  */
-const parseInventoryExcel = (filePath) => {
+const normalizeLocation = (loc) => {
+  const trimmed = String(loc || '').trim().toUpperCase();
+  if (!trimmed || trimmed === 'LOCATION NOT DEFINED' || trimmed === 'NOT DEFINED') {
+    return 'NN';
+  }
+  return trimmed;
+};
+
+/**
+ * Sanitizes a user-supplied filename for safe display metadata (never used as a FS path).
+ */
+const sanitizeDisplayFilename = (name) => {
+  const base = path.basename(String(name || 'inventory.xlsx'));
+  const printable = Array.from(base)
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join('');
+  return printable.replace(/[<>:"/\\|?*]/g, '_').slice(0, 180) || 'inventory.xlsx';
+};
+
+/**
+ * Parses and validates an inventory spreadsheet (.xlsx, .xls, .csv).
+ * Returns structured validation stats + deduplicated normalized rows.
+ */
+const parseInventoryExcelWithReport = (filePath) => {
   let workbook;
   try {
     workbook = XLSX.readFile(filePath);
   } catch {
-    throw new AppError('Cannot read uploaded file. Make sure it is a valid .xlsx or .xls file.', 422, 'INVENTORY_IMPORT_FAILED');
+    throw new AppError('Cannot read uploaded file. Make sure it is a valid .xlsx, .xls, or .csv file.', 422, 'INVENTORY_IMPORT_FAILED');
   }
 
   const sheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[sheetName];
-  // Parse as array of arrays
   const rawRows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
 
-  if (rawRows.length === 0) {
-    throw new AppError('The Excel file is empty or has no data rows.', 422, 'INVENTORY_IMPORT_FAILED');
+  if (!rawRows || rawRows.length === 0) {
+    throw new AppError('The uploaded file is empty or has no data rows.', 422, 'INVENTORY_IMPORT_FAILED');
   }
 
   const firstRow = rawRows[0].map((c) => String(c).trim());
   const headerText = firstRow.join(' ').toLowerCase();
-  
-  // Auto-detect if first row is a header
-  const isHeader = headerText.includes('part') || headerText.includes('barcode') || headerText.includes('loc');
+  const isHeader =
+    headerText.includes('part') ||
+    headerText.includes('barcode') ||
+    headerText.includes('loc') ||
+    headerText.includes('description') ||
+    headerText.includes('mrp') ||
+    headerText.includes('price') ||
+    headerText.includes('stock') ||
+    headerText.includes('qty');
 
   let colMap = {};
-  let dataRows = [];
-  let rowOffset = 1;
+  let dataRows;
+  let rowOffset;
 
   if (isHeader) {
     const requiredCols = ['part_no', 'barcode', 'location'];
@@ -68,53 +96,41 @@ const parseInventoryExcel = (filePath) => {
     });
 
     dataRows = rawRows.slice(1);
-    rowOffset = 2; // +1 for 0-index, +1 for header row
+    rowOffset = 2;
   } else {
-    // No header, assume fixed order: Part No, Barcode, Location
-    colMap = {
-      part_no: 0,
-      barcode: 1,
-      location: 2,
-    };
+    colMap = { part_no: 0, barcode: 1, location: 2 };
     if (firstRow.length > 3) colMap.description = 3;
     if (firstRow.length > 4) colMap.price = 4;
     if (firstRow.length > 5) colMap.stock = 5;
-
     dataRows = rawRows;
     rowOffset = 1;
   }
 
   const errors = [];
   const groupedByBarcode = {};
+  let totalNonEmptyRows = 0;
 
   dataRows.forEach((row, index) => {
     const rowNum = index + rowOffset;
-    
-    // Some rows might be shorter than the full column count
-    const getVal = (idx) => idx !== undefined && idx < row.length ? String(row[idx]).trim() : '';
+    const getVal = (idx) => (idx !== undefined && idx < row.length ? String(row[idx]).trim() : '');
 
-    const partNo = getVal(colMap['part_no']);
-    const barcode = getVal(colMap['barcode']);
-    let location = getVal(colMap['location']);
-    const description = getVal(colMap['description']);
-    const priceStr = getVal(colMap['price']);
-    const stockStr = getVal(colMap['stock']);
-
-    // Default missing locations to LOCATION NOT DEFINED
-    if (!location) {
-      location = 'LOCATION NOT DEFINED';
-    }
+    const partNo = getVal(colMap.part_no).toUpperCase();
+    const barcode = getVal(colMap.barcode);
+    const location = normalizeLocation(getVal(colMap.location));
+    const description = getVal(colMap.description);
+    const priceStr = getVal(colMap.price);
+    const stockStr = getVal(colMap.stock);
 
     if (!partNo && !barcode) {
-      // Skip completely empty lines
       return;
     }
 
-    // Skip records containing hashes (e.g. ### overflow errors)
+    totalNonEmptyRows += 1;
+
     if (partNo.includes('#') || barcode.includes('#') || location.includes('#')) {
+      errors.push(`Row ${rowNum}: contains spreadsheet error value (#)`);
       return;
     }
-
     if (!partNo) {
       errors.push(`Row ${rowNum}: part_no is empty`);
       return;
@@ -127,49 +143,44 @@ const parseInventoryExcel = (filePath) => {
     const price = parseFloat(priceStr.replace(/[^0-9.]/g, '')) || 0.0;
     const stock = parseInt(stockStr.replace(/[^0-9]/g, ''), 10) || 0;
 
-    const key = barcode;
-    if (!groupedByBarcode[key]) {
-      groupedByBarcode[key] = [];
+    if (!groupedByBarcode[barcode]) {
+      groupedByBarcode[barcode] = [];
     }
-    groupedByBarcode[key].push({
+    groupedByBarcode[barcode].push({
       rowNum,
       part_no: partNo,
-      barcode: barcode,
-      location: location,
-      description: description,
+      barcode,
+      location,
+      description,
       price,
       stock,
     });
   });
 
-  if (errors.length > 0) {
-    const err = new AppError('Import validation failed.', 422, 'INVENTORY_IMPORT_FAILED');
-    err.validationErrors = errors;
-    throw err;
+  if (totalNonEmptyRows === 0) {
+    throw new AppError('The uploaded file contains no valid data rows.', 422, 'INVENTORY_IMPORT_FAILED');
   }
 
-  // Deduplicate and filter groups
   const products = [];
-  const seenPartNoLocations = new Set();
+  const seenPartNos = new Set();
   const seenBarcodeLocations = new Set();
+  let duplicateRows = 0;
 
   Object.keys(groupedByBarcode).forEach((barcodeKey) => {
     const group = groupedByBarcode[barcodeKey];
+    const hasDefinedLocation = group.some((item) => item.location !== 'NN');
+    const filteredGroup = hasDefinedLocation
+      ? group.filter((item) => item.location !== 'NN')
+      : group;
 
-    // If duplicate barcode entries exist, filter out LOCATION NOT DEFINED records if a valid location exists
-    const hasDefinedLocation = group.some((item) => item.location.toUpperCase() !== 'LOCATION NOT DEFINED');
-    let filteredGroup = group;
-    if (hasDefinedLocation) {
-      filteredGroup = group.filter((item) => item.location.toUpperCase() !== 'LOCATION NOT DEFINED');
-    }
+    duplicateRows += group.length - filteredGroup.length;
 
     filteredGroup.forEach((item) => {
-      const partLocKey = `${item.part_no.toUpperCase()}@${item.location.toUpperCase()}`;
+      const partKey = item.part_no.toUpperCase();
       const barLocKey = `${item.barcode.toUpperCase()}@${item.location.toUpperCase()}`;
 
-      // Prevent duplicating the exact same part or barcode at the same location
-      if (!seenPartNoLocations.has(partLocKey) && !seenBarcodeLocations.has(barLocKey)) {
-        seenPartNoLocations.add(partLocKey);
+      if (!seenPartNos.has(partKey) && !seenBarcodeLocations.has(barLocKey)) {
+        seenPartNos.add(partKey);
         seenBarcodeLocations.add(barLocKey);
         products.push({
           part_no: item.part_no,
@@ -179,11 +190,35 @@ const parseInventoryExcel = (filePath) => {
           price: item.price,
           stock: item.stock,
         });
+      } else {
+        duplicateRows += 1;
       }
     });
   });
 
-  return products;
+  return {
+    products,
+    total_rows: totalNonEmptyRows,
+    valid_rows: products.length,
+    invalid_rows: errors.length,
+    duplicate_rows: duplicateRows,
+    errors,
+  };
 };
 
-module.exports = { parseInventoryExcel };
+const parseInventoryExcel = (filePath) => {
+  const report = parseInventoryExcelWithReport(filePath);
+  if (report.errors.length > 0) {
+    const err = new AppError('Upload validation failed.', 422, 'INVENTORY_IMPORT_FAILED');
+    err.validationErrors = report.errors;
+    throw err;
+  }
+  return report.products;
+};
+
+module.exports = {
+  parseInventoryExcel,
+  parseInventoryExcelWithReport,
+  normalizeLocation,
+  sanitizeDisplayFilename,
+};

@@ -12,9 +12,15 @@ const userSchema = new mongoose.Schema(
     role: { type: String, enum: ['developer', 'admin', 'acting_admin', 'picker', 'checker', 'stock_manager'], default: 'picker' },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     is_first_login: { type: Boolean, default: true },
+    last_login_at: { type: Date, default: null },
+    last_seen_at: { type: Date, default: null },
+    last_device_platform: { type: String, trim: true, default: '' },
   },
   { timestamps: true }
 );
+
+userSchema.index({ last_seen_at: -1 });
+userSchema.index({ status: 1, role: 1 });
 
 // Hash password before saving
 userSchema.pre('save', async function (next) {

@@ -1,7 +1,6 @@
 const logger = require('../utils/logger.util');
 const { errorResponse } = require('../utils/response.util');
 
-// eslint-disable-next-line no-unused-vars
 const errorMiddleware = (err, req, res, next) => {
   let statusCode = err.statusCode || 500;
   let errorCode = err.errorCode || 'INTERNAL_ERROR';

@@ -6,8 +6,8 @@ const authMiddleware = require('../../middleware/auth.middleware');
 router.use(authMiddleware);
 
 router.get('/status', syncController.getSyncStatus);
-router.post('/orders', syncController.syncOrders);
-router.post('/order-items', syncController.syncOrderItems);
+router.get('/parts-master', syncController.getPartsMaster);
 router.post('/parts-master', syncController.syncPartsMaster);
+router.patch('/parts-master/:partNo', syncController.updatePartMaster);
 
 module.exports = router;

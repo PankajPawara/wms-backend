@@ -1,0 +1,16 @@
+name: Render Work-Hours Keep-Alive
+
+on:
+  schedule:
+    # Mon-Sat, every 10 minutes between 03:00 and 16:59 UTC (08:30 AM - 09:30 PM IST)
+    - cron: '*/10 3-16 * * 1-6'
+  workflow_dispatch:
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Tulsi Spare Backend Health Endpoint
+        run: |
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 45 "https://wms-backend-sb54.onrender.com/api/system/health" || echo "000")
+          echo "Health check HTTP status: $STATUS"

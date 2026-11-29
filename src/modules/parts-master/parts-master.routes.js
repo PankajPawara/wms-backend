@@ -9,7 +9,7 @@ router.use(authMiddleware);
 // All authenticated users can view Parts Master
 router.get('/', partsMasterController.getParts);
 
-// Only admin and stock_manager can edit Parts Master
-router.patch('/:partNo', roleMiddleware(['admin', 'stock_manager']), partsMasterController.updatePart);
+// Only admin, acting_admin, developer, and stock_manager can edit Parts Master
+router.patch('/:partNo', roleMiddleware(['admin', 'acting_admin', 'developer', 'stock_manager']), partsMasterController.updatePart);
 
 module.exports = router;

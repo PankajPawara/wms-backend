@@ -3,12 +3,15 @@ const { successResponse, paginatedResponse } = require('../../utils/response.uti
 
 const getAllUsers = async (req, res, next) => {
   try {
-    const { page = 1, limit = 20, search = '', status = '' } = req.query;
+    const { page = 1, limit = 50, search = '', status = '', role = '', sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
     const result = await userService.getAllUsers({
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page,
+      limit,
       search,
       status,
+      role,
+      sortBy,
+      sortOrder,
     });
     return res.status(200).json(
       paginatedResponse('Users fetched', result.users, result.total, result.page, result.limit)
@@ -25,14 +28,14 @@ const getUserById = async (req, res, next) => {
 
 const createUser = async (req, res, next) => {
   try {
-    const user = await userService.createUser(req.body, req.user._id);
+    const user = await userService.createUser(req.body, req.user);
     return res.status(201).json(successResponse('Employee created successfully', { user }));
   } catch (err) { next(err); }
 };
 
 const updateUser = async (req, res, next) => {
   try {
-    const user = await userService.updateUser(req.params.id, req.body, req.user._id);
+    const user = await userService.updateUser(req.params.id, req.body, req.user);
     return res.status(200).json(successResponse('Employee updated', { user }));
   } catch (err) { next(err); }
 };
@@ -42,6 +45,13 @@ const updateUserStatus = async (req, res, next) => {
     const { status } = req.body;
     const user = await userService.updateUserStatus(req.params.id, status, req.user._id);
     return res.status(200).json(successResponse(`Employee ${status === 'inactive' ? 'deactivated' : 'activated'}`, { user }));
+  } catch (err) { next(err); }
+};
+
+const resetUserPassword = async (req, res, next) => {
+  try {
+    const user = await userService.resetUserPassword(req.params.id, req.user._id);
+    return res.status(200).json(successResponse('Employee password reset to default', { user }));
   } catch (err) { next(err); }
 };
 
@@ -59,4 +69,21 @@ const getStats = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
-module.exports = { getAllUsers, getUserById, createUser, updateUser, updateUserStatus, deleteUser, getStats };
+const getPresence = async (req, res, next) => {
+  try {
+    const presence = await userService.getPresence();
+    return res.status(200).json(successResponse('Presence fetched', presence));
+  } catch (err) { next(err); }
+};
+
+module.exports = {
+  getAllUsers,
+  getUserById,
+  createUser,
+  updateUser,
+  updateUserStatus,
+  resetUserPassword,
+  deleteUser,
+  getStats,
+  getPresence,
+};

@@ -1,34 +1,42 @@
 const PartsMaster = require('../../models/PartsMaster.model');
 const ActivityLog = require('../../models/ActivityLog.model');
+const { escapeRegex } = require('../../middleware/sanitize.middleware');
+const { normalizeLocation } = require('../../utils/excel.util');
 
-/**
- * Get all Parts Master records, sorted by most recently seen
- * @param {string} search Optional search query
- */
 const getParts = async (search) => {
   let query = {};
   if (search) {
+    const safe = escapeRegex(String(search).trim());
     query = {
       $or: [
-        { partNo: { $regex: search, $options: 'i' } },
-        { description: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } },
-        { barcode: { $regex: search, $options: 'i' } }
-      ]
+        { partNo: { $regex: safe, $options: 'i' } },
+        { description: { $regex: safe, $options: 'i' } },
+        { location: { $regex: safe, $options: 'i' } },
+        { barcode: { $regex: safe, $options: 'i' } },
+      ],
     };
   }
   const total = await PartsMaster.countDocuments(query);
-  const parts = await PartsMaster.find(query).sort({ lastSeenAt: -1 }).limit(100);
-  return { parts, total };
+  const parts = await PartsMaster.find(query).sort({ lastSeenAt: -1 }).limit(100).lean();
+  return {
+    parts: parts.map((p) => ({ ...p, location: normalizeLocation(p.location) })),
+    total,
+  };
 };
 
-/**
- * Update a part's details (admin/stock_manager only)
- */
 const updatePart = async (partNo, updateData, userId) => {
+  const allowed = {};
+  ['barcode', 'description', 'mrp', 'packQty', 'stockQty', 'mfgMonth', 'mfgYear'].forEach((k) => {
+    if (updateData[k] !== undefined) allowed[k] = updateData[k];
+  });
+  if (updateData.location !== undefined) {
+    allowed.location = normalizeLocation(updateData.location);
+  }
+
+  const normalizedPartNo = String(partNo || '').trim().toUpperCase();
   const part = await PartsMaster.findOneAndUpdate(
-    { partNo },
-    { $set: updateData },
+    { partNo: normalizedPartNo },
+    { $set: allowed },
     { new: true }
   );
 
@@ -36,7 +44,7 @@ const updatePart = async (partNo, updateData, userId) => {
     await ActivityLog.create({
       user_id: userId,
       event_type: 'PART_UPDATED',
-      description: `User manually updated part: ${partNo}`,
+      description: `User manually updated part: ${normalizedPartNo}`,
     });
   }
 
