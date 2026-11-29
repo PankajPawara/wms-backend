@@ -10,6 +10,7 @@ process.env.JWT_SECRET = 'test_jwt_secret_tulsi_spare_v2';
 
 const notificationService = require('../src/modules/notifications/notification.service');
 const Notification = require('../src/models/Notification.model');
+const EmployeeRequest = require('../src/models/EmployeeRequest.model');
 const User = require('../src/models/User.model');
 const ActivityLog = require('../src/models/ActivityLog.model');
 
@@ -132,5 +133,59 @@ describe('Forgot Password Approval (Default Pass@1234 + First Login Forced Chang
 
     const rejectedStatus = await notificationService.getResetRequestStatus(reqId.toString(), secret);
     expect(rejectedStatus.status).toBe('REJECTED');
+  });
+
+  it('links login-screen password reset notification to EmployeeRequest and syncs approval from inbox', async () => {
+    const notifId = new mongoose.Types.ObjectId();
+    const userId = new mongoose.Types.ObjectId();
+    const linkedReqId = new mongoose.Types.ObjectId();
+    const decisionNotifId = new mongoose.Types.ObjectId();
+
+    vi.spyOn(EmployeeRequest, 'findOne').mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    });
+    const reqCreateSpy = vi.spyOn(EmployeeRequest, 'create').mockResolvedValue({
+      _id: linkedReqId,
+      request_type: 'password_reset',
+      status: 'new',
+    });
+    vi.spyOn(Notification, 'updateOne').mockResolvedValue({ modifiedCount: 1 });
+
+    const createdReq = await notificationService.ensureLinkedResetRequest(
+      {
+        _id: notifId,
+        type: 'PASSWORD_RESET_REQUEST',
+        is_actioned: false,
+        metadata: { user_id: userId, employee_id: 'TS1008', name: 'Ravi Patel', decision: 'pending' },
+      },
+      { _id: userId, employee_id: 'TS1008', name: 'Ravi Patel' }
+    );
+    expect(createdReq._id).toEqual(linkedReqId);
+    expect(reqCreateSpy.mock.calls[0][0].request_type).toBe('password_reset');
+    expect(reqCreateSpy.mock.calls[0][0].linked_notification_id).toEqual(notifId);
+
+    const notifDoc = {
+      _id: notifId,
+      is_actioned: false,
+      is_read: false,
+      metadata: { decision: 'pending' },
+      markModified: vi.fn(),
+      save: vi.fn().mockResolvedValue(true),
+    };
+    vi.spyOn(Notification, 'findById').mockResolvedValue(notifDoc);
+    vi.spyOn(Notification, 'create').mockResolvedValue({
+      _id: decisionNotifId,
+      type: 'PASSWORD_RESET_APPROVED',
+      title: 'Password Reset Approved',
+      message: 'Approved',
+    });
+
+    await notificationService.syncNotificationDecisionFromRequest(notifId, 'approve', {
+      _id: userId,
+      employee_id: 'TS1008',
+    });
+    expect(notifDoc.is_actioned).toBe(true);
+    expect(notifDoc.metadata.decision).toBe('approved');
+    expect(notifDoc.save).toHaveBeenCalledTimes(1);
   });
 });

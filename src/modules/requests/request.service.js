@@ -1,8 +1,11 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const EmployeeRequest = require('../../models/EmployeeRequest.model');
+const Notification = require('../../models/Notification.model');
 const User = require('../../models/User.model');
 const ActivityLog = require('../../models/ActivityLog.model');
 const AppError = require('../../utils/error.util');
+const notificationService = require('../notifications/notification.service');
 
 const ADMIN_ROLES = ['developer', 'admin', 'acting_admin'];
 const VALID_TYPES = ['password_reset', 'leave', 'half_day', 'attendance_query', 'payout_query', 'general'];
@@ -99,6 +102,19 @@ const listAdminRequests = async (
   { status = '', request_type = '', priority = '', q = '', page = 1, limit = 30 } = {},
   adminId
 ) => {
+  if (mongoose.connection.readyState === 1) {
+    const pendingResetNotifs = await Notification.find({
+      type: 'PASSWORD_RESET_REQUEST',
+      is_actioned: false,
+    })
+      .sort({ createdAt: -1 })
+      .limit(25)
+      .lean();
+    for (const notif of pendingResetNotifs) {
+      await notificationService.ensureLinkedResetRequest(notif).catch(() => {});
+    }
+  }
+
   const filter = {};
   if (status && VALID_STATUSES.includes(status)) filter.status = status;
   if (request_type && VALID_TYPES.includes(request_type)) filter.request_type = request_type;
@@ -171,12 +187,12 @@ const respondToRequest = async (requestId, { message = '', status = '', approve_
   const reqDoc = await EmployeeRequest.findById(requestId);
   if (!reqDoc) throw new AppError('Request not found', 404, 'NOT_FOUND');
 
-  const nextStatus = status && VALID_STATUSES.includes(status)
+  let nextStatus = status && VALID_STATUSES.includes(status)
     ? status
     : (message && String(message).trim() ? 'responded' : reqDoc.status);
 
   const cleanMsg = String(message || '').trim();
-  if (!cleanMsg && !status) {
+  if (!cleanMsg && !status && !approve_password_reset) {
     throw new AppError('Provide a response message or status update.', 400, 'VALIDATION_ERROR');
   }
 
@@ -195,6 +211,21 @@ const respondToRequest = async (requestId, { message = '', status = '', approve_
     targetUser.password_hash = 'Pass@1234';
     targetUser.is_first_login = true;
     await targetUser.save();
+    if (['new', 'in_review'].includes(nextStatus)) {
+      nextStatus = 'resolved';
+    }
+    if (reqDoc.linked_notification_id) {
+      await notificationService
+        .syncNotificationDecisionFromRequest(reqDoc.linked_notification_id, 'approve', targetUser)
+        .catch(() => {});
+    }
+  } else if (reqDoc.request_type === 'password_reset' && nextStatus === 'closed' && reqDoc.linked_notification_id) {
+    const targetUser = await User.findById(reqDoc.sender_id).lean();
+    if (targetUser) {
+      await notificationService
+        .syncNotificationDecisionFromRequest(reqDoc.linked_notification_id, 'reject', targetUser)
+        .catch(() => {});
+    }
   }
 
   if (cleanMsg || nextStatus !== reqDoc.status) {

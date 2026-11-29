@@ -1,11 +1,60 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Notification = require('../../models/Notification.model');
+const EmployeeRequest = require('../../models/EmployeeRequest.model');
 const User = require('../../models/User.model');
 const ActivityLog = require('../../models/ActivityLog.model');
 const AppError = require('../../utils/error.util');
 const fcmService = require('./fcm.service');
 
 const ADMIN_ROLES = ['developer', 'admin', 'acting_admin'];
+
+const _generateResetReqCode = (now = new Date()) => {
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(now.getUTCDate()).padStart(2, '0');
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `REQ-${y}${m}${d}-${rand}`;
+};
+
+const ensureLinkedResetRequest = async (notif, userDoc = null) => {
+  if (!notif || notif.type !== 'PASSWORD_RESET_REQUEST') return null;
+
+  const existingReq = await EmployeeRequest.findOne({ linked_notification_id: notif._id }).lean();
+  if (existingReq) return existingReq;
+
+  const targetUserId = notif.metadata?.user_id || userDoc?._id;
+  if (!targetUserId) return null;
+
+  const empName = userDoc?.name || notif.metadata?.name || 'Employee';
+  const empCode = userDoc?.employee_id || notif.metadata?.employee_id || '';
+  const decision = notif.metadata?.decision;
+  const status = notif.is_actioned
+    ? (decision === 'rejected' ? 'closed' : 'resolved')
+    : 'new';
+
+  const reqDoc = await EmployeeRequest.create({
+    request_code: _generateResetReqCode(notif.createdAt ? new Date(notif.createdAt) : new Date()),
+    sender_id: targetUserId,
+    request_type: 'password_reset',
+    subject: 'Password Reset Request (Login Screen)',
+    message: `${empName} (${empCode}) requested a password reset from the login screen.`,
+    priority: 'high',
+    status,
+    read_by_sender: true,
+    read_by_admins: [],
+    linked_notification_id: notif._id,
+  });
+
+  if (notif.metadata && !notif.metadata.linked_request_id) {
+    await Notification.updateOne(
+      { _id: notif._id },
+      { $set: { 'metadata.linked_request_id': reqDoc._id.toString() } }
+    ).catch(() => {});
+  }
+
+  return reqDoc.toObject ? reqDoc.toObject() : reqDoc;
+};
 
 const _sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 
@@ -94,8 +143,14 @@ const createResetRequest = async (employeeId, fcmToken = '') => {
     },
   });
 
+  let linkedRequest = null;
+  if (mongoose.connection.readyState === 1) {
+    linkedRequest = await ensureLinkedResetRequest(notification, user).catch(() => null);
+  }
+
   return {
     _id: notification._id,
+    linked_request_id: linkedRequest?._id?.toString() || null,
     employee_id: user.employee_id,
     name: user.name,
     status: 'PENDING',
@@ -233,6 +288,31 @@ const handleResetAction = async (notificationId, action, adminId) => {
     throw new AppError('Invalid action. Must be approve or reject', 400, 'INVALID_ACTION');
   }
 
+  if (mongoose.connection.readyState === 1) {
+    const linkedStatus = action === 'approve' ? 'resolved' : 'closed';
+    const adminUser = await User.findById(adminId).select('name role').lean().catch(() => null);
+    await EmployeeRequest.updateOne(
+      { linked_notification_id: notif._id },
+      {
+        $set: { status: linkedStatus, read_by_sender: true },
+        $addToSet: { read_by_admins: adminId },
+        $push: {
+          responses: {
+            responder_id: adminId,
+            responder_name: adminUser?.name || 'Administrator',
+            responder_role: adminUser?.role || 'admin',
+            message:
+              action === 'approve'
+                ? 'Approved password reset (temporary password set to default; change required on next login).'
+                : 'Rejected password reset request.',
+            status_after: linkedStatus,
+            created_at: now,
+          },
+        },
+      }
+    ).catch(() => {});
+  }
+
   return _sanitizeNotification(notif.toObject(), adminId.toString());
 };
 
@@ -327,11 +407,68 @@ const deleteNotification = async (id, userId, role = '') => {
   }
 };
 
+const syncNotificationDecisionFromRequest = async (linkedNotificationId, action, user) => {
+  if (!linkedNotificationId || !['approve', 'reject'].includes(action)) return null;
+  const notif = await Notification.findById(linkedNotificationId);
+  if (!notif || notif.is_actioned) return null;
+
+  const now = new Date();
+  const isApprove = action === 'approve';
+  const decisionNotif = await Notification.create({
+    user_id: user._id,
+    title: isApprove ? 'Password Reset Approved' : 'Password Reset Rejected',
+    message: isApprove
+      ? 'Your password reset request has been APPROVED. Please sign in with your temporary password and set a new password.'
+      : 'Your password reset request was REJECTED by the administrator.',
+    type: isApprove ? 'PASSWORD_RESET_APPROVED' : 'PASSWORD_RESET_REJECTED',
+    metadata: {
+      request_id: notif._id.toString(),
+      employee_id: user.employee_id,
+      decision: isApprove ? 'approved' : 'rejected',
+    },
+  });
+
+  notif.is_actioned = true;
+  notif.is_read = true;
+  notif.metadata = {
+    ...(notif.metadata || {}),
+    decision: isApprove ? 'approved' : 'rejected',
+    decision_notification_id: decisionNotif._id.toString(),
+    decision_at: now.toISOString(),
+  };
+  notif.markModified('metadata');
+  await notif.save();
+
+  const fcmToken = notif.metadata?.fcm_token;
+  if (fcmToken) {
+    await fcmService.sendDeviceNotification(fcmToken, {
+      notification: {
+        title: decisionNotif.title,
+        body: decisionNotif.message,
+      },
+      android: {
+        priority: 'high',
+        notification: { channelId: 'inventory_updates_channel_v2', sound: 'default' },
+      },
+      data: {
+        type: decisionNotif.type,
+        route: isApprove ? '/login' : '/forgot-password',
+        employee_id: user.employee_id,
+        notification_id: decisionNotif._id.toString(),
+      },
+    }).catch(() => {});
+  }
+
+  return notif;
+};
+
 module.exports = {
   getNotificationsForUser,
   createResetRequest,
   handleResetAction,
   getResetRequestStatus,
+  ensureLinkedResetRequest,
+  syncNotificationDecisionFromRequest,
   markAllAsRead,
   markAsRead,
   deleteNotification,

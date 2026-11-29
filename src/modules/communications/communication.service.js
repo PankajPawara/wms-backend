@@ -147,13 +147,18 @@ const getUnifiedFeed = async (
   const commItems = comms
     .filter((c) => !dismissedCommSet.has(c._id.toString()))
     .map((c) => _mapCommunicationItem(c, receiptMap));
-  const reqItems = requests.map((r) => _mapRequestItem(r, user, isAdmin));
 
   // Avoid duplicate items if legacy ANNOUNCEMENT matches an Announcement title already in commItems
   const commTitleSet = new Set(commItems.map((c) => `${c.title}::${c.body.slice(0, 60)}`));
   const legacyItems = legacyNotifications
     .filter((n) => !(n.type === 'ANNOUNCEMENT' && commTitleSet.has(`${n.title}::${String(n.message || '').slice(0, 60)}`)))
     .map(_mapLegacyNotification);
+
+  // Deduplicate login-screen password reset EmployeeRequests that are already shown via PASSWORD_RESET_REQUEST
+  const legacyNotifIdSet = new Set(legacyItems.map((n) => n.id));
+  const reqItems = requests
+    .filter((r) => !(r.linked_notification_id && legacyNotifIdSet.has(r.linked_notification_id.toString())))
+    .map((r) => _mapRequestItem(r, user, isAdmin));
 
   const allItems = [...commItems, ...reqItems, ...legacyItems];
 
@@ -171,7 +176,7 @@ const getUnifiedFeed = async (
   }
   const totalUnread = Object.values(unreadByCategory).reduce((a, b) => a + b, 0);
   const pendingRequestsCount =
-    requests.filter((r) => ['new', 'in_review'].includes(r.status)).length +
+    reqItems.filter((r) => ['new', 'in_review'].includes(r.request_status)).length +
     legacyItems.filter((n) => n.raw_category === 'PASSWORD_RESET_REQUEST' && !n.is_actioned).length;
 
   let filtered = allItems;
