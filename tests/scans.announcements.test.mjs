@@ -9,7 +9,7 @@ process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/tulsi_test';
 process.env.JWT_SECRET = 'test_jwt_secret_tulsi_spare_v2';
 
 const { validateEditWindow, getWarehouseDateString } = require('../src/modules/attendance/attendance.service');
-const { getWarehouseBoundaries, syncScanEvents } = require('../src/modules/scans/scan.service');
+const { getWarehouseBoundaries, syncScanEvents, getEmployeeSummary } = require('../src/modules/scans/scan.service');
 const ScanEvent = require('../src/models/ScanEvent.model');
 const ActivityLog = require('../src/models/ActivityLog.model');
 
@@ -69,5 +69,30 @@ describe('Attendance 7-Day Edit Window & Scan Analytics Rules', () => {
 
     expect(bulkSpy).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ inserted: 1, duplicates: 1, total: 2 });
+  });
+
+  it('filters today_scans strictly by IST startOfDayUtc while keeping total_scans unfiltered', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const queries = [];
+    vi.spyOn(ScanEvent, 'countDocuments').mockImplementation((filter) => {
+      queries.push(filter);
+      if (!filter.scanned_at) return Promise.resolve(15); // total_scans
+      return Promise.resolve(3); // today_scans / monthly_scans
+    });
+    vi.spyOn(ScanEvent, 'distinct').mockResolvedValue(['P1', 'P2']);
+    vi.spyOn(ScanEvent, 'find').mockReturnValue({
+      sort: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([]),
+    });
+
+    const summary = await getEmployeeSummary(userId);
+    expect(summary.total_scans).toBe(15);
+    expect(summary.today_scans).toBe(3);
+
+    const { startOfDayUtc, startOfMonthUtc } = getWarehouseBoundaries();
+    expect(queries[0]).toEqual({ employee_id: userId, result_status: { $in: ['found', 'offline_match'] } });
+    expect(queries[1].scanned_at.$gte.getTime()).toBe(startOfDayUtc.getTime());
+    expect(queries[2].scanned_at.$gte.getTime()).toBe(startOfMonthUtc.getTime());
   });
 });
