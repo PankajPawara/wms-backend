@@ -116,7 +116,7 @@ const listAdminRequests = async (
   const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 30));
   const adminIdStr = String(adminId);
 
-  const [items, total] = await Promise.all([
+  const [items, total, pendingCount, unreadCount] = await Promise.all([
     EmployeeRequest.find(filter)
       .populate('sender_id', 'name employee_id role')
       .sort({ updatedAt: -1 })
@@ -124,6 +124,8 @@ const listAdminRequests = async (
       .limit(limitNum)
       .lean(),
     EmployeeRequest.countDocuments(filter),
+    EmployeeRequest.countDocuments({ status: { $in: ['new', 'in_review'] } }),
+    EmployeeRequest.countDocuments({ read_by_admins: { $ne: adminId } }),
   ]);
 
   return {
@@ -132,6 +134,8 @@ const listAdminRequests = async (
       is_read: Boolean(r.read_by_admins && r.read_by_admins.some((id) => id.toString() === adminIdStr)),
     })),
     total,
+    pending_count: pendingCount,
+    unread_count: unreadCount,
     page: pageNum,
     limit: limitNum,
   };

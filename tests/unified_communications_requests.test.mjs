@@ -17,6 +17,7 @@ const attendanceService = require('../src/modules/attendance/attendance.service'
 const Announcement = require('../src/models/Announcement.model');
 const AnnouncementReadReceipt = require('../src/models/AnnouncementReadReceipt.model');
 const EmployeeRequest = require('../src/models/EmployeeRequest.model');
+const Notification = require('../src/models/Notification.model');
 const AttendanceSelfRecord = require('../src/models/AttendanceSelfRecord.model');
 const ActivityLog = require('../src/models/ActivityLog.model');
 const fcmService = require('../src/modules/notifications/fcm.service');
@@ -184,5 +185,84 @@ describe('Unified Communications, Durable Scheduling, Employee Requests & Weekly
     expect(out.is_read).toBe(true);
     expect(upsertSpy).toHaveBeenCalledTimes(1);
     expect(upsertSpy.mock.calls[0][2]).toEqual({ upsert: true, new: true });
+  });
+
+  it('computes admin pending_requests_count and unread_count in unified feed and requests list', async () => {
+    const adminId = new mongoose.Types.ObjectId();
+    const senderId = new mongoose.Types.ObjectId();
+
+    vi.spyOn(Announcement, 'find').mockImplementation(() => ({
+      populate: vi.fn().mockReturnThis(),
+      sort: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([]),
+    }));
+    vi.spyOn(AnnouncementReadReceipt, 'find').mockImplementation(() => ({
+      select: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+    }));
+    vi.spyOn(EmployeeRequest, 'find').mockImplementation(() => ({
+      populate: vi.fn().mockReturnThis(),
+      sort: vi.fn().mockReturnThis(),
+      skip: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([
+        {
+          _id: new mongoose.Types.ObjectId(),
+          request_code: 'REQ-20261129-A1',
+          sender_id: { _id: senderId, name: 'Raju', employee_id: 'EMP01', role: 'picker' },
+          request_type: 'leave',
+          subject: 'Need leave tomorrow',
+          message: 'Family work',
+          priority: 'high',
+          status: 'new',
+          read_by_sender: true,
+          read_by_admins: [],
+          responses: [],
+          updatedAt: new Date(),
+        },
+        {
+          _id: new mongoose.Types.ObjectId(),
+          request_code: 'REQ-20261129-A2',
+          sender_id: { _id: senderId, name: 'Raju', employee_id: 'EMP01', role: 'picker' },
+          request_type: 'general',
+          subject: 'Solved item',
+          message: 'Done',
+          priority: 'normal',
+          status: 'resolved',
+          read_by_sender: true,
+          read_by_admins: [adminId],
+          responses: [],
+          updatedAt: new Date(),
+        },
+      ]),
+    }));
+    vi.spyOn(Notification, 'find').mockImplementation(() => ({
+      sort: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([
+        {
+          _id: new mongoose.Types.ObjectId(),
+          type: 'PASSWORD_RESET_REQUEST',
+          title: 'Reset request',
+          message: 'User forgot password',
+          is_read: false,
+          is_actioned: false,
+          createdAt: new Date(),
+        },
+      ]),
+    }));
+    vi.spyOn(EmployeeRequest, 'countDocuments')
+      .mockResolvedValueOnce(2) // total
+      .mockResolvedValueOnce(1) // pending_count
+      .mockResolvedValueOnce(1); // unread_count
+
+    const feed = await communicationService.getUnifiedFeed({ _id: adminId, role: 'admin' }, { limit: 15 });
+    expect(feed.unread_count).toBe(2); // 1 unread EmployeeRequest + 1 unread PASSWORD_RESET_REQUEST
+    expect(feed.unread_by_category.request).toBe(2);
+    expect(feed.pending_requests_count).toBe(2); // 1 new EmployeeRequest + 1 unactioned PASSWORD_RESET_REQUEST
+
+    const reqList = await requestService.listAdminRequests({}, adminId);
+    expect(reqList.pending_count).toBe(1);
+    expect(reqList.unread_count).toBe(1);
   });
 });

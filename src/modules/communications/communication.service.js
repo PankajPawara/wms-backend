@@ -159,6 +159,9 @@ const getUnifiedFeed = async (
     }
   }
   const totalUnread = Object.values(unreadByCategory).reduce((a, b) => a + b, 0);
+  const pendingRequestsCount =
+    requests.filter((r) => ['new', 'in_review'].includes(r.status)).length +
+    legacyItems.filter((n) => n.raw_category === 'PASSWORD_RESET_REQUEST' && !n.is_actioned).length;
 
   let filtered = allItems;
   if (category && category !== 'all') {
@@ -201,6 +204,7 @@ const getUnifiedFeed = async (
     limit: limitNum,
     unread_count: totalUnread,
     unread_by_category: unreadByCategory,
+    pending_requests_count: pendingRequestsCount,
   };
 };
 
